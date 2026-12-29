@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-29",
+  "window": "test",
+  "start": "te:st",
+  "end": "",
+  "state": "failed",
+  "file": "nour-test-2026-12-29_1315.ogg",
+  "bytes": 742085,
+  "duration": 120.0,
+  "started_at": "13:15:55",
+  "late_min": 0,
+  "message_id": null,
+  "note": "فشل التشغيل: https://github.com/fadifadi-news/nour-recorder/actions/runs/52508727039",
+  "updated": "2026-12-29T13:18:47+02:00"
+}
