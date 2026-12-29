@@ -116,7 +116,7 @@ async function load() {
     cell(tr, fresh && d.bytes ? fmtSize(d.bytes) : "—", "small");
 
     const dl = document.createElement("td");
-    if (fresh && d.state === "done" && d.file) {
+    if (fresh && d.file && d.bytes) {
       const a = document.createElement("a");
       a.href = "https://github.com/" + REPO + "/releases/download/audio-" + d.date + "/" + d.file;
       a.textContent = "ogg";
