@@ -1,0 +1,103 @@
+name: nour-recorder
+
+# يشغّل كل ٥ دقائق بين ٠٣:٠٠ و٠٩:٥٩ بتوقيت UTC، أي ما يغطّي
+# نوافذ البيروت من ٠٦:٤٥ إلى ١١:٠٥ صيفاً وشتاءً.
+# السكربت نفسه يقرأ الساعة بتوقيت بيروت ويقرّر إن كان هناك نافذة تُسجَّل الآن.
+on:
+  schedule:
+    - cron: '*/5 3-9 * * *'
+  workflow_dispatch:
+    inputs:
+      test_seconds:
+        description: 'وضع الاختبار: عدد الثواني للتسجيل (0 = تشغيل عادي)'
+        required: false
+        default: '0'
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      window: ${{ steps.plan.outputs.window }}
+      date: ${{ steps.plan.outputs.date }}
+      end: ${{ steps.plan.outputs.end }}
+      seconds: ${{ steps.plan.outputs.seconds }}
+      file: ${{ steps.plan.outputs.file }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          TEST_SECONDS: ${{ github.event.inputs.test_seconds }}
+        run: python3 scripts/nour.py plan >> "$GITHUB_OUTPUT"
+      - run: echo "action=${{ steps.plan.outputs.action }} | window=${{ steps.plan.outputs.window }} | ${{ steps.plan.outputs.reason }}"
+
+  record:
+    needs: plan
+    if: needs.plan.outputs.action == 'record' || needs.plan.outputs.action == 'test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    concurrency:
+      group: nour-window-${{ needs.plan.outputs.window }}
+      cancel-in-progress: false
+    env:
+      TZ: Asia/Beirut
+      STREAM_URL: https://l3.itworkscdn.net/itwaudio/9066/stream
+      STREAM_FALLBACK: http://audiostreaming.itworkscdn.com:9066/
+      TELEGRAM_CHAT_ID: '1122726714'
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: ffmpeg
+        run: |
+          command -v ffmpeg >/dev/null && ffmpeg -version | head -1 || {
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+
+      - name: تسجيل
+        run: |
+          python3 scripts/nour.py record \
+            --mode "${{ needs.plan.outputs.action }}" \
+            --date "${{ needs.plan.outputs.date }}" \
+            --window "${{ needs.plan.outputs.window }}" \
+            --end "${{ needs.plan.outputs.end }}" \
+            --seconds "${{ needs.plan.outputs.seconds }}" \
+            --file "${{ needs.plan.outputs.file }}"
+
+      - name: إرسال إلى تلغرام
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        run: |
+          python3 scripts/nour.py send \
+            --mode "${{ needs.plan.outputs.action }}" \
+            --date "${{ needs.plan.outputs.date }}" \
+            --window "${{ needs.plan.outputs.window }}" \
+            --end "${{ needs.plan.outputs.end }}" \
+            --file "out/${{ needs.plan.outputs.file }}"
+
+      - name: تحديث الحالة والرابط
+        if: needs.plan.outputs.action == 'record'
+        run: |
+          python3 scripts/nour.py publish \
+            --date "${{ needs.plan.outputs.date }}" \
+            --window "${{ needs.plan.outputs.window }}" \
+            --end "${{ needs.plan.outputs.end }}" \
+            --file "${{ needs.plan.outputs.file }}" \
+            --state done
+
+      - name: تسجيل الفشل
+        if: failure() && needs.plan.outputs.action == 'record'
+        run: |
+          python3 scripts/nour.py publish \
+            --date "${{ needs.plan.outputs.date }}" \
+            --window "${{ needs.plan.outputs.window }}" \
+            --end "${{ needs.plan.outputs.end }}" \
+            --file "${{ needs.plan.outputs.file }}" \
+            --state failed \
+            --note "فشل التشغيل: $RUN_URL"
