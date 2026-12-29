@@ -50,6 +50,8 @@ def hm(s):
 
 
 def hhmm(s):
+    if not s or not s.isdigit() or len(s) != 4:
+        return s or ""
     return "%s:%s" % (s[:2], s[2:])
 
 
@@ -432,7 +434,7 @@ def cmd_publish(args):
     git_commit_push([status_path(args.window)],
                     "%s %s: %s" % (args.window, args.date, state))
 
-    if state == "done":
+    if meta.get("ok") and os.path.exists(os.path.join(OUT_DIR, args.file)):
         publish_release(args.date, os.path.join(OUT_DIR, args.file))
     cleanup_releases(args.date)
     log("status:", json.dumps(data, ensure_ascii=False))
