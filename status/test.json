@@ -3,13 +3,13 @@
   "window": "test",
   "start": "test",
   "end": "",
-  "state": "failed",
-  "file": "nour-test-2026-12-29_1356.ogg",
-  "bytes": 78923,
-  "duration": 20.0,
-  "started_at": "13:57:05",
+  "state": "done",
+  "file": "nour-test-2026-12-29_1414.ogg",
+  "bytes": 735470,
+  "duration": 120.0,
+  "started_at": "14:14:45",
   "late_min": 0,
-  "message_id": null,
-  "note": "فشل التشغيل: https://github.com/fadifadi-news/nour-recorder/actions/runs/52515366426",
-  "updated": "2026-12-29T13:57:12+02:00"
+  "message_id": 2,
+  "note": "",
+  "updated": "2026-12-29T14:16:33+02:00"
 }
