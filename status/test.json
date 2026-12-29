@@ -1,15 +1,15 @@
 {
   "date": "2026-12-29",
   "window": "test",
-  "start": "te:st",
+  "start": "test",
   "end": "",
   "state": "failed",
-  "file": "nour-test-2026-12-29_1319.ogg",
-  "bytes": 78685,
+  "file": "nour-test-2026-12-29_1356.ogg",
+  "bytes": 78923,
   "duration": 20.0,
-  "started_at": "13:20:53",
+  "started_at": "13:57:05",
   "late_min": 0,
   "message_id": null,
-  "note": "فشل التشغيل: https://github.com/fadifadi-news/nour-recorder/actions/runs/52509475734",
-  "updated": "2026-12-29T13:21:04+02:00"
+  "note": "فشل التشغيل: https://github.com/fadifadi-news/nour-recorder/actions/runs/52515366426",
+  "updated": "2026-12-29T13:57:12+02:00"
 }
