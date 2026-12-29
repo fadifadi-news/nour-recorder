@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 from zoneinfo import ZoneInfo
@@ -332,6 +333,16 @@ def cmd_send(args):
                 last = res
                 log("telegram refused:", json.dumps(res, ensure_ascii=False)[:400])
                 break
+            except urllib.error.HTTPError as e:
+                try:
+                    detail = e.read().decode("utf-8", "replace")[:500]
+                except Exception:
+                    detail = ""
+                last = "%s %s" % (e, detail)
+                log("send error (%s try %d): %s" % (method, attempt + 1, last))
+                if e.code == 400:
+                    break
+                time.sleep(10)
             except Exception as e:
                 last = e
                 log("send error (%s try %d): %s" % (method, attempt + 1, e))
