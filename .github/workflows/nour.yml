@@ -28,7 +28,7 @@ jobs:
       file: ${{ steps.plan.outputs.file }}
       reason: ${{ steps.plan.outputs.reason }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - id: plan
         env:
           TEST_SECONDS: ${{ github.event.inputs.test_seconds }}
@@ -51,7 +51,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -82,7 +82,7 @@ jobs:
             --file "out/${{ needs.plan.outputs.file }}"
 
       - name: تحديث الحالة والرابط
-        if: needs.plan.outputs.action == 'record'
+        if: success() && (needs.plan.outputs.action == 'record' || needs.plan.outputs.action == 'test')
         run: |
           python3 scripts/nour.py publish \
             --date "${{ needs.plan.outputs.date }}" \
@@ -92,7 +92,7 @@ jobs:
             --state done
 
       - name: تسجيل الفشل
-        if: failure() && needs.plan.outputs.action == 'record'
+        if: failure() && (needs.plan.outputs.action == 'record' || needs.plan.outputs.action == 'test')
         run: |
           python3 scripts/nour.py publish \
             --date "${{ needs.plan.outputs.date }}" \
