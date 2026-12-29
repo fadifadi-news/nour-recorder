@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مسجّل إذاعة النور — الحالة</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: "Segoe UI", Tahoma, Arial, sans-serif; margin: 0; padding: 1.2rem;
+         background: #0f1720; color: #e8eef5; }
+  h1 { font-size: 1.4rem; margin: 0 0 .3rem; }
+  .sub { color: #93a4b8; font-size: .9rem; margin-bottom: 1.2rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+  th, td { padding: .55rem .5rem; text-align: right; border-bottom: 1px solid #24313f; }
+  th { color: #93a4b8; font-weight: 600; font-size: .85rem; }
+  .tag { display: inline-block; padding: .12rem .55rem; border-radius: 999px;
+         font-size: .82rem; white-space: nowrap; }
+  .done    { background: #16391f; color: #7ee2a2; }
+  .late    { background: #3a2f10; color: #ffd166; }
+  .failed  { background: #3b1a1a; color: #ff8f8f; }
+  .missed  { background: #33241a; color: #ffb37a; }
+  .pending { background: #1d2833; color: #93a4b8; }
+  .rec     { background: #12303b; color: #7ad3f0; }
+  a { color: #7ad3f0; }
+  .small { color: #93a4b8; font-size: .82rem; }
+  footer { margin-top: 1.4rem; color: #6d7f92; font-size: .8rem; line-height: 1.7; }
+</style>
+</head>
+<body>
+<h1>مسجّل إذاعة النور</h1>
+<div class="sub">النوافذ الخمس تُسجَّل من البثّ الحيّ وتُرسل إلى تلغرام. تُحذف تسجيلات اليوم السابق تلقائياً.</div>
+
+<table>
+  <thead>
+    <tr><th>النافذة</th><th>الحالة</th><th>البداية</th><th>المدة</th><th>الحجم</th><th>التنزيل</th></tr>
+  </thead>
+  <tbody id="rows"></tbody>
+</table>
+
+<footer>
+  آخر تحديث للصفحة: <span id="loaded">—</span><br>
+  رابط البثّ: <a href="https://l3.itworkscdn.net/itwaudio/9066/stream">l3.itworkscdn.net/itwaudio/9066/stream</a>
+</footer>
+
+<script>
+const REPO = "fadifadi-news/nour-recorder";
+const WINDOWS = [["0645","0735"],["0730","0810"],["0855","0950"],["0945","1035"],["1030","1105"]];
+const LABEL = {done:"تمّ", missed:"لم يكتمل", failed:"فشل", pending:"لم يبدأ بعد", recording:"جارٍ"};
+
+function todayLocal() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+}
+
+function fmtDur(s) {
+  s = Math.round(Number(s) || 0);
+  const m = Math.floor(s/60);
+  return m + " د " + String(s%60).padStart(2,"0") + " ث";
+}
+
+function fmtSize(b) {
+  b = Number(b) || 0;
+  return b ? (b/1048576).toFixed(1) + " ميغابايت" : "—";
+}
+
+function cell(tr, text, cls) {
+  const td = document.createElement("td");
+  if (cls) td.className = cls;
+  td.textContent = text;
+  tr.appendChild(td);
+  return td;
+}
+
+async function load() {
+  const today = todayLocal();
+  const body = document.getElementById("rows");
+  body.innerHTML = "";
+  document.getElementById("loaded").textContent = new Date().toLocaleString("ar-LB");
+
+  for (const [start, end] of WINDOWS) {
+    let d = null;
+    try {
+      const r = await fetch("status/" + start + ".json?t=" + Date.now(), {cache: "no-store"});
+      if (r.ok) d = await r.json();
+    } catch (e) {}
+
+    const fresh = d && d.date === today;
+    let state = fresh ? (d.state || "pending") : "pending";
+    let label = LABEL[state] || state;
+    let cls = state;
+
+    if (fresh && d.state === "done" && Number(d.late_min) > 2) {
+      label = "متأخر " + Math.round(d.late_min) + " د";
+      cls = "late";
+    }
+    if (!fresh) label = "لم يبدأ بعد";
+
+    const tr = document.createElement("tr");
+    cell(tr, start.slice(0,2) + ":" + start.slice(2) + " – " + end.slice(0,2) + ":" + end.slice(2));
+
+    const st = document.createElement("td");
+    const tag = document.createElement("span");
+    tag.className = "tag " + cls;
+    tag.textContent = label;
+    st.appendChild(tag);
+    if (fresh && d.note && state !== "done") {
+      const n = document.createElement("div");
+      n.className = "small";
+      n.textContent = d.note;
+      st.appendChild(n);
+    }
+    tr.appendChild(st);
+
+    cell(tr, fresh && d.started_at ? d.started_at : "—", "small");
+    cell(tr, fresh && d.duration ? fmtDur(d.duration) : "—", "small");
+    cell(tr, fresh && d.bytes ? fmtSize(d.bytes) : "—", "small");
+
+    const dl = document.createElement("td");
+    if (fresh && d.state === "done" && d.file) {
+      const a = document.createElement("a");
+      a.href = "https://github.com/" + REPO + "/releases/download/audio-" + d.date + "/" + d.file;
+      a.textContent = "ogg";
+      dl.appendChild(a);
+    } else {
+      dl.textContent = "—";
+      dl.className = "small";
+    }
+    tr.appendChild(dl);
+    body.appendChild(tr);
+  }
+}
+
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>
