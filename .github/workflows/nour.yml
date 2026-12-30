@@ -1,8 +1,11 @@
 name: nour-recorder
 
-# يشغّل كل ٥ دقائق بين ٠٣:٠٠ و٠٩:٥٩ بتوقيت UTC، أي ما يغطّي
+# يعمل كل ٥ دقائق بين ٠٣:٠٠ و٠٩:٥٩ بتوقيت UTC، أي ما يغطّي
 # نوافذ البيروت من ٠٦:٤٥ إلى ١١:٠٥ صيفاً وشتاءً.
-# السكربت نفسه يقرأ الساعة بتوقيت بيروت ويقرّر إن كان هناك نافذة تُسجَّل الآن.
+# السكربت يقرأ الساعة بتوقيت بيروت، ولا يبدأ إلا داخل نافذة، ثم يبقى
+# يعمل حتى نهاية آخر نافذة (١١:٠٥) ويسلّم كل نافذة لحظة انتهائها.
+# السبب: جدولة غيت هب لا تلتزم بالخمس دقائق (تعمل أحياناً مرة كل ساعة)،
+# فالتشغيل الواحد الطويل يضمن أن أي تشغيل، ولو تأخّر، ينتج أكبر عدد من النوافذ.
 on:
   schedule:
     - cron: '*/5 3-9 * * *'
@@ -21,11 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       action: ${{ steps.plan.outputs.action }}
-      window: ${{ steps.plan.outputs.window }}
       date: ${{ steps.plan.outputs.date }}
-      end: ${{ steps.plan.outputs.end }}
       seconds: ${{ steps.plan.outputs.seconds }}
-      file: ${{ steps.plan.outputs.file }}
       reason: ${{ steps.plan.outputs.reason }}
     steps:
       - uses: actions/checkout@v5
@@ -33,23 +33,23 @@ jobs:
         env:
           TEST_SECONDS: ${{ github.event.inputs.test_seconds }}
         run: python3 scripts/nour.py plan >> "$GITHUB_OUTPUT"
-      - run: echo "action=${{ steps.plan.outputs.action }} | window=${{ steps.plan.outputs.window }} | ${{ steps.plan.outputs.reason }}"
+      - run: echo "action=${{ steps.plan.outputs.action }} | ${{ steps.plan.outputs.reason }}"
 
   record:
     needs: plan
     if: needs.plan.outputs.action == 'record' || needs.plan.outputs.action == 'test'
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 340
     concurrency:
-      group: nour-window-${{ needs.plan.outputs.window }}
+      group: nour-day-${{ needs.plan.outputs.date }}
       cancel-in-progress: false
     env:
       TZ: Asia/Beirut
       STREAM_URL: https://l3.itworkscdn.net/itwaudio/9066/stream
       STREAM_FALLBACK: http://audiostreaming.itworkscdn.com:9066/
       TELEGRAM_CHAT_ID: '1122726714'
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -60,44 +60,10 @@ jobs:
           command -v ffmpeg >/dev/null && ffmpeg -version | head -1 || {
             sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
 
-      - name: تسجيل
-        run: |
-          python3 scripts/nour.py record \
-            --mode "${{ needs.plan.outputs.action }}" \
-            --date "${{ needs.plan.outputs.date }}" \
-            --window "${{ needs.plan.outputs.window }}" \
-            --end "${{ needs.plan.outputs.end }}" \
-            --seconds "${{ needs.plan.outputs.seconds }}" \
-            --file "${{ needs.plan.outputs.file }}"
+      - name: اختبار سريع
+        if: needs.plan.outputs.action == 'test'
+        run: python3 scripts/nour.py test --seconds "${{ needs.plan.outputs.seconds }}"
 
-      - name: إرسال إلى تلغرام
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        run: |
-          python3 scripts/nour.py send \
-            --mode "${{ needs.plan.outputs.action }}" \
-            --date "${{ needs.plan.outputs.date }}" \
-            --window "${{ needs.plan.outputs.window }}" \
-            --end "${{ needs.plan.outputs.end }}" \
-            --file "out/${{ needs.plan.outputs.file }}"
-
-      - name: تحديث الحالة والرابط
-        if: success() && (needs.plan.outputs.action == 'record' || needs.plan.outputs.action == 'test')
-        run: |
-          python3 scripts/nour.py publish \
-            --date "${{ needs.plan.outputs.date }}" \
-            --window "${{ needs.plan.outputs.window }}" \
-            --end "${{ needs.plan.outputs.end }}" \
-            --file "${{ needs.plan.outputs.file }}" \
-            --state done
-
-      - name: تسجيل الفشل
-        if: failure() && (needs.plan.outputs.action == 'record' || needs.plan.outputs.action == 'test')
-        run: |
-          python3 scripts/nour.py publish \
-            --date "${{ needs.plan.outputs.date }}" \
-            --window "${{ needs.plan.outputs.window }}" \
-            --end "${{ needs.plan.outputs.end }}" \
-            --file "${{ needs.plan.outputs.file }}" \
-            --state failed \
-            --note "فشل التشغيل: $RUN_URL"
+      - name: تسجيل النوافذ وإرسالها
+        if: needs.plan.outputs.action == 'record'
+        run: python3 scripts/nour.py run --date "${{ needs.plan.outputs.date }}"
