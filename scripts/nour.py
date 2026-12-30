@@ -2,15 +2,19 @@
 # -*- coding: utf-8 -*-
 """مسجّل إذاعة النور — Al-Nour radio recorder.
 
-Windows (Beirut time), each recorded as one ogg/opus mono file at 48 kbps:
-  06:45-07:35   07:30-08:10   08:55-09:50   09:45-10:35   10:30-11:05
+يسجّل صباح كل يوم من البثّ الحيّ ويقطّع التسجيل إلى نوافذ البرنامج الخمس
+(بتوقيت بيروت): 06:45-07:35، 07:30-08:10، 08:55-09:50، 09:45-10:35، 10:30-11:05.
+
+لماذا تسجيل متواصل بدل تشغيل لكل نافذة: جدولة غيت هب لا تلتزم بالخمس دقائق
+(شوهدت تعمل مرة كل ساعة تقريباً)، فالتشغيل الواحد الذي يبدأ في أول فرصة
+ويسجّل حتى 11:05 يضمن أن أي تشغيل، ولو تأخّر، ينتج أكبر قدر من النوافذ.
+كل نافذة تُسلَّم لحظة انتهائها، فإذا انقطع التشغيل لا يضيع ما أُرسل.
 
 Subcommands
-  plan     decide what this run should do (prints GitHub Actions outputs)
-  record   capture the stream in 10-minute segments, merge, encode
-  send     deliver the file to Fadi's Telegram chat
-  publish  write status/<window>.json, push it, upload the release asset,
-           delete every release older than today
+  plan   decide whether this run should record (prints GitHub Actions outputs)
+  run    wait for 06:45 if needed, record to 11:05, split into the five windows,
+         send each finished window to Telegram, publish status + release
+  test   record N seconds and send them (manual test)
 """
 
 import argparse
@@ -30,9 +34,8 @@ from zoneinfo import ZoneInfo
 TZ = ZoneInfo("Asia/Beirut")
 WINDOWS = [("0645", "0735"), ("0730", "0810"), ("0855", "0950"),
            ("0945", "1035"), ("1030", "1105")]
-MAX_LATE_MIN = 18        # how late a run may start a window and still record
-MIN_SECONDS = 90         # shortest recording worth producing
-SEGMENT_SECONDS = 600    # 10-minute segments, each with its own reconnect
+MAX_LATE_MIN = 18        # how late a window may start and still be recorded
+MIN_SECONDS = 60         # shortest window worth delivering
 OUT_DIR = "out"
 STATUS_DIR = "status"
 
@@ -61,6 +64,11 @@ def window_bounds(day, window):
             return (dt.datetime.combine(day, hm(a), TZ),
                     dt.datetime.combine(day, hm(b), TZ))
     raise SystemExit("unknown window %r" % window)
+
+
+def day_bounds(day):
+    return (dt.datetime.combine(day, hm(WINDOWS[0][0]), TZ),
+            dt.datetime.combine(day, hm(WINDOWS[-1][1]), TZ))
 
 
 def stream_urls():
@@ -107,22 +115,13 @@ def save_status(window, data):
         f.write("\n")
 
 
-def meta_path():
-    return os.path.join(OUT_DIR, "meta.json")
-
-
-def load_meta():
-    try:
-        with open(meta_path(), encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def save_meta(meta):
-    os.makedirs(OUT_DIR, exist_ok=True)
-    with open(meta_path(), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+def done_today(day):
+    out = set()
+    for a, _ in WINDOWS:
+        st = load_status(a)
+        if st.get("date") == day.isoformat() and st.get("state") == "done":
+            out.add(a)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -139,35 +138,26 @@ def cmd_plan(args):
                "reason": "manual test run"}
     else:
         day = now.date()
-        active = []
-        for a, b in WINDOWS:
-            s = dt.datetime.combine(day, hm(a), TZ)
-            e = dt.datetime.combine(day, hm(b), TZ)
-            if s <= now < e:
-                active.append((a, b, s, e))
-        if not active:
-            out = {"action": "skip", "reason": "no window open at %s" % now.strftime("%H:%M")}
+        start, end = day_bounds(day)
+        done = done_today(day)
+        if now >= end:
+            out = {"action": "skip", "reason": "the morning is over (%s)" % now.strftime("%H:%M")}
+        elif len(done) == len(WINDOWS):
+            out = {"action": "skip", "reason": "all five windows already delivered"}
+        elif now < start - dt.timedelta(minutes=45):
+            out = {"action": "skip", "reason": "too early to wait (%s)" % now.strftime("%H:%M")}
         else:
-            a, b, s, e = max(active, key=lambda x: x[2])
-            late = (now - s).total_seconds() / 60.0
-            entry = load_status(a)
-            if entry.get("date") == day.isoformat() and entry.get("state") == "done":
-                out = {"action": "skip", "reason": "window %s already recorded" % a}
-            elif late > MAX_LATE_MIN:
-                out = {"action": "skip",
-                       "reason": "window %s started %.0f min ago (limit %d)" % (a, late, MAX_LATE_MIN)}
-            else:
-                out = {"action": "record", "window": a, "date": day.isoformat(),
-                       "end": b, "seconds": "",
-                       "file": "nour-%s_%s.ogg" % (day.isoformat(), a),
-                       "reason": "window %s-%s, started %.0f min late" % (a, b, late)}
+            out = {"action": "record", "window": "day", "date": day.isoformat(),
+                   "end": WINDOWS[-1][1], "seconds": "",
+                   "file": "",
+                   "reason": "%d/5 windows delivered; recording until %s" % (len(done), hhmm(WINDOWS[-1][1]))}
     for k in ("action", "window", "date", "end", "seconds", "file", "reason"):
         print("%s=%s" % (k, out.get(k, "")))
     log("plan:", out.get("action"), "-", out.get("reason"))
 
 
 # --------------------------------------------------------------------------
-# record
+# recording
 # --------------------------------------------------------------------------
 def ffmpeg_segment(url, seconds, dest):
     return ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
@@ -196,81 +186,36 @@ def probe_duration(path):
         return 0.0
 
 
-def cmd_record(args):
-    os.makedirs(OUT_DIR, exist_ok=True)
-    now = now_local()
-    day = dt.date.fromisoformat(args.date)
-    meta = {"date": args.date, "window": args.window, "mode": args.mode,
-            "file": args.file, "started_at": now.strftime("%H:%M:%S"), "ok": False}
+def window_ffmpeg(url, seconds, dest):
+    return ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
+            "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1",
+            "-reconnect_delay_max", "10", "-rw_timeout", "20000000",
+            "-i", url, "-t", str(int(seconds)), "-vn", "-map", "0:a:0",
+            "-c:a", "copy", dest]
 
-    if args.mode == "test":
-        total = int(args.seconds or 120)
-        meta["late_min"] = 0
-    else:
-        start, end = window_bounds(day, args.window)
-        total = int((end - now).total_seconds())
-        meta["late_min"] = round(max(0.0, (now - start).total_seconds() / 60.0), 1)
 
-    if total < (20 if args.mode == "test" else MIN_SECONDS):
-        meta["reason"] = "started too late: only %d s left in the window" % total
-        save_meta(meta)
-        log("nothing recorded:", meta["reason"])
-        return 0
+def launch_window(seconds, dest):
+    """Start a recording process for one window; the first stream URL that opens wins."""
+    for url in stream_urls():
+        log("$", " ".join(window_ffmpeg(url, seconds, dest)))
+        proc = subprocess.Popen(window_ffmpeg(url, seconds, dest),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                text=True)
+        time.sleep(6)
+        if proc.poll() is None:
+            return proc
+        log("  stream did not open:", (proc.stderr.read() or "")[:200])
+    return None
 
-    log("recording %d s from %s" % (total, " / ".join(stream_urls())))
-    seg_dir = tempfile.mkdtemp(prefix="nour-seg-")
-    segs, idx, remaining, t0 = [], 0, total, time.time()
-    urls = stream_urls()
-    while remaining >= 5:
-        seg_len = min(SEGMENT_SECONDS, remaining)
-        seg = os.path.join(seg_dir, "seg_%03d.mka" % idx)
-        log("segment %d: %d s" % (idx + 1, seg_len))
-        if record_segment(urls, seg_len, seg):
-            segs.append(seg)
-            log("  ok %.1f MB" % (os.path.getsize(seg) / 1e6))
-        else:
-            log("  FAILED")
-        remaining -= seg_len
-        idx += 1
-        if time.time() - t0 > total + 900:
-            log("safety stop")
-            break
 
-    meta["segments"] = len(segs)
-    if not segs:
-        meta["reason"] = "no audio captured from the stream"
-        save_meta(meta)
-        shutil.rmtree(seg_dir, ignore_errors=True)
-        log("recording failed:", meta["reason"])
-        return 0
-
-    lst = os.path.join(seg_dir, "list.txt")
-    with open(lst, "w", encoding="utf-8") as f:
-        for s in segs:
-            f.write("file '%s'\n" % s)
-
-    outpath = os.path.join(OUT_DIR, args.file)
-    title = "إذاعة النور %s %s" % (args.date, hhmm(args.window) if args.window != "test" else "")
-    cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y"]
-    cmd += ["-f", "concat", "-safe", "0", "-i", lst] if len(segs) > 1 else ["-i", segs[0]]
-    cmd += ["-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "48k",
-            "-vbr", "on", "-application", "audio", "-map_metadata", "-1",
-            "-metadata", "title=%s" % title.strip(), outpath]
-    p = run(cmd, timeout=1800)
-    if not p or p.returncode != 0 or not os.path.exists(outpath) or os.path.getsize(outpath) < 4096:
-        meta["reason"] = "encoding failed"
-        save_meta(meta)
-        shutil.rmtree(seg_dir, ignore_errors=True)
-        log("encoding failed")
-        return 0
-
-    meta.update({"ok": True, "bytes": os.path.getsize(outpath),
-                 "duration": probe_duration(outpath),
-                 "finished_at": now_local().strftime("%H:%M:%S")})
-    save_meta(meta)
-    shutil.rmtree(seg_dir, ignore_errors=True)
-    log("recorded %s — %.2f MB — %s s" % (outpath, meta["bytes"] / 1e6, meta["duration"]))
-    return 0
+def encode_window(src, dest, title):
+    p = run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
+             "-i", src, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus",
+             "-b:a", "48k", "-vbr", "on", "-application", "audio",
+             "-map_metadata", "-1", "-metadata", "title=%s" % title, dest], timeout=2400)
+    if not p or p.returncode != 0 or not os.path.exists(dest) or os.path.getsize(dest) < 4096:
+        return None
+    return probe_duration(dest)
 
 
 # --------------------------------------------------------------------------
@@ -293,46 +238,29 @@ def tg_upload(token, method, fields, filefield, filepath):
         "https://api.telegram.org/bot%s/%s" % (token, method),
         data=bytes(body),
         headers={"Content-Type": "multipart/form-data; boundary=%s" % boundary})
-    with urllib.request.urlopen(req, timeout=600) as r:
+    with urllib.request.urlopen(req, timeout=900) as r:
         return json.loads(r.read().decode("utf-8"))
 
 
-def cmd_send(args):
+def send_file(path, caption):
     token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
     chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
     if not token or not chat:
-        raise SystemExit("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are missing")
-    meta = load_meta()
-    if not meta.get("ok"):
-        log("nothing to send:", meta.get("reason"))
-        return 0
-    path = args.file
+        log("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are missing")
+        return None
     if not os.path.exists(path):
         log("missing file:", path)
-        return 1
-
-    size_mb = os.path.getsize(path) / 1e6
-    if args.mode == "test":
-        caption = "اختبار — مسجّل إذاعة النور (%.0f ثانية). الملف يعمل؟" % (meta.get("duration") or 0)
-    else:
-        caption = ("إذاعة النور — %s — النافذة %s–%s\n%s · %.1f ميغابايت"
-                   % (args.date, hhmm(args.window), args.end and hhmm(args.end) or "",
-                      "%d د %02d ث" % divmod(int(meta.get("duration") or 0), 60), size_mb))
-
-    last = None
+        return None
     for method, field in (("sendAudio", "audio"), ("sendDocument", "document")):
         for attempt in range(3):
             try:
-                fields = {"chat_id": chat, "caption": caption, "title": os.path.basename(path)}
-                res = tg_upload(token, method, fields, field, path)
+                res = tg_upload(token, method,
+                                {"chat_id": chat, "caption": caption,
+                                 "title": os.path.basename(path)}, field, path)
                 if res.get("ok"):
                     mid = (res.get("result") or {}).get("message_id")
                     log("sent via %s, message_id=%s" % (method, mid))
-                    meta["message_id"] = mid
-                    meta["sent_at"] = now_local().strftime("%H:%M:%S")
-                    save_meta(meta)
-                    return 0
-                last = res
+                    return mid
                 log("telegram refused:", json.dumps(res, ensure_ascii=False)[:400])
                 break
             except urllib.error.HTTPError as e:
@@ -340,17 +268,14 @@ def cmd_send(args):
                     detail = e.read().decode("utf-8", "replace")[:500]
                 except Exception:
                     detail = ""
-                last = "%s %s" % (e, detail)
-                log("send error (%s try %d): %s" % (method, attempt + 1, last))
+                log("send error (%s try %d): %s %s" % (method, attempt + 1, e, detail))
                 if e.code == 400:
                     break
                 time.sleep(10)
             except Exception as e:
-                last = e
                 log("send error (%s try %d): %s" % (method, attempt + 1, e))
                 time.sleep(10)
-    log("could not send:", last)
-    return 1
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -376,7 +301,6 @@ def git_commit_push(paths, message):
 
 def publish_release(date, path):
     if not os.path.exists(path):
-        log("no file to publish to the release")
         return
     tag = "audio-%s" % date
     v = run(["gh", "release", "view", tag])
@@ -402,78 +326,170 @@ def cleanup_releases(date):
             log("deleted old release", t)
 
 
-def cmd_publish(args):
-    meta = load_meta()
-    state = args.state
-    note = args.note or ""
-    if state == "done" and not meta.get("ok"):
-        state = "missed"
-        note = meta.get("reason") or note
-
-    entry = load_status(args.window)
-    if entry.get("date") == args.date and entry.get("state") == "done" and state != "done":
-        log("keeping the earlier successful entry")
-        return 0
-
+def publish_window(day, window, state, note, path=None, duration=None,
+                   late_min=0, message_id=None):
+    entry = load_status(window)
+    if entry.get("date") == day.isoformat() and entry.get("state") == "done" and state != "done":
+        log("keeping the earlier successful entry for", window)
+        return
     data = {
-        "date": args.date,
-        "window": args.window,
-        "start": hhmm(args.window),
-        "end": hhmm(args.end) if args.end else "",
+        "date": day.isoformat(),
+        "window": window,
+        "start": hhmm(window),
+        "end": hhmm(dict(WINDOWS).get(window, "")),
         "state": state,
-        "file": args.file,
-        "bytes": meta.get("bytes"),
-        "duration": meta.get("duration"),
-        "started_at": meta.get("started_at"),
-        "late_min": meta.get("late_min"),
-        "message_id": meta.get("message_id"),
+        "file": os.path.basename(path) if path else "",
+        "bytes": os.path.getsize(path) if path and os.path.exists(path) else None,
+        "duration": duration,
+        "late_min": late_min,
+        "message_id": message_id,
         "note": note,
         "updated": now_local().isoformat(timespec="seconds"),
     }
-    save_status(args.window, data)
-    git_commit_push([status_path(args.window)],
-                    "%s %s: %s" % (args.window, args.date, state))
-
-    if meta.get("ok") and os.path.exists(os.path.join(OUT_DIR, args.file)):
-        publish_release(args.date, os.path.join(OUT_DIR, args.file))
-    cleanup_releases(args.date)
+    save_status(window, data)
+    git_commit_push([status_path(window)], "%s %s: %s" % (window, day.isoformat(), state))
+    if path and os.path.exists(path):
+        publish_release(day.isoformat(), path)
+    cleanup_releases(day.isoformat())
     log("status:", json.dumps(data, ensure_ascii=False))
-    return 0
+
+
+def caption_for(day, window, duration):
+    end = dict(WINDOWS).get(window, "")
+    return ("إذاعة النور — %s — النافذة %s–%s\n%d د %02d ث"
+            % (day.isoformat(), hhmm(window), hhmm(end),
+               *divmod(int(duration or 0), 60)))
 
 
 # --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+def cmd_run(args):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    day = dt.date.fromisoformat(args.date)
+    day_start, day_end = day_bounds(day)
+    now = now_local()
+    if now >= day_end:
+        log("the morning is over; nothing to record")
+        return 0
+    if now < day_start:
+        wait = min((day_start - now).total_seconds(), 3600)
+        log("waiting %.0f s for the first window" % wait)
+        time.sleep(wait)
+        now = now_local()
+        if now < day_start:
+            log("still before %s; leaving this run to the next one" % hhmm(WINDOWS[0][0]))
+            return 0
+
+    state = done_today(day)
+    if state:
+        log("already delivered today:", ", ".join(sorted(state)))
+    running = {}      # window -> (proc, path, started_at)
+    finished = set(state)
+
+    while True:
+        now = now_local()
+        for a, _ in WINDOWS:
+            if a in running or a in finished:
+                continue
+            ws, we = window_bounds(day, a)
+            late = (now - ws).total_seconds() / 60.0
+            if ws <= now < we and late <= MAX_LATE_MIN:
+                secs = (we - now).total_seconds()
+                if secs < MIN_SECONDS:
+                    continue
+                path = os.path.join(OUT_DIR, "raw_%s.mka" % a)
+                proc = launch_window(secs, path)
+                if proc:
+                    running[a] = (proc, path, now)
+                    log("window %s: recording %.0f s (%.0f min late)" % (a, secs, late))
+        for a in list(running):
+            proc, path, started = running[a]
+            _, we = window_bounds(day, a)
+            if now_local() < we:
+                continue
+            try:
+                proc.wait(timeout=180)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+                log("window %s: recording did not stop in time" % a)
+            del running[a]
+            deliver_window(day, a, path, started)
+            finished.add(a)
+
+        now = now_local()
+        if now >= day_end and not running:
+            break
+        time.sleep(10)
+
+    for a, _ in WINDOWS:
+        if a not in finished:
+            publish_window(day, a, "missed", "لم يبدأ التسجيل في وقته")
+            finished.add(a)
+    log("finished; delivered %d/%d%s" % (len(finished - set(state)), len(WINDOWS),
+        ("; already done earlier " + ", ".join(sorted(state))) if state else ""))
+    return 0
+
+
+def deliver_window(day, window, raw_path, started):
+    ws, we = window_bounds(day, window)
+    if not os.path.exists(raw_path) or os.path.getsize(raw_path) < 4096:
+        publish_window(day, window, "missed", "لا يوجد صوت مسجَّل")
+        return
+    out = os.path.join(OUT_DIR, "nour-%s_%s.ogg" % (day.isoformat(), window))
+    title = "إذاعة النور %s %s" % (day.isoformat(), hhmm(window))
+    duration = encode_window(raw_path, out, title)
+    if not duration or duration < MIN_SECONDS:
+        publish_window(day, window, "missed", "التسجيل أقصر من دقيقة")
+        return
+    late_min = round(max(0.0, (started - ws).total_seconds() / 60.0), 1)
+    mid = send_file(out, caption_for(day, window, duration))
+    if mid:
+        publish_window(day, window, "done", "", out, duration, late_min, mid)
+    else:
+        publish_window(day, window, "failed", "فشل الإرسال إلى تلغرام",
+                       out, duration, late_min, None)
+
+
+def cmd_test(args):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    now = now_local()
+    total = int(args.seconds or 120)
+    seg_dir = tempfile.mkdtemp(prefix="nour-seg-")
+    seg = os.path.join(seg_dir, "seg_000.mka")
+    if not record_segment(stream_urls(), total, seg):
+        log("no audio captured")
+        return 1
+    out = os.path.join(OUT_DIR, "nour-test-%s.ogg" % now.strftime("%Y-%m-%d_%H%M"))
+    p = run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
+             "-i", seg, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus",
+             "-b:a", "48k", "-vbr", "on", "-application", "audio",
+             "-map_metadata", "-1", "-metadata", "title=اختبار إذاعة النور", out],
+            timeout=1800)
+    shutil.rmtree(seg_dir, ignore_errors=True)
+    if not p or p.returncode != 0 or not os.path.exists(out):
+        log("encoding failed")
+        return 1
+    duration = probe_duration(out)
+    log("recorded %s — %.2f MB — %s s" % (out, os.path.getsize(out) / 1e6, duration))
+    mid = send_file(out, "اختبار — مسجّل إذاعة النور (%.0f ثانية). الملف يعمل؟" % duration)
+    if mid:
+        publish_window(now.date(), "test", "done", "", out, duration, 0, mid)
+        return 0
+    log("could not send the test file")
+    return 1
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-
     sub.add_parser("plan")
-
-    r = sub.add_parser("record")
-    r.add_argument("--mode", default="record")
+    r = sub.add_parser("run")
     r.add_argument("--date", required=True)
-    r.add_argument("--window", required=True)
-    r.add_argument("--end", default="")
-    r.add_argument("--file", required=True)
-    r.add_argument("--seconds", default="")
-
-    s = sub.add_parser("send")
-    s.add_argument("--mode", default="record")
-    s.add_argument("--date", default="")
-    s.add_argument("--window", default="")
-    s.add_argument("--end", default="")
-    s.add_argument("--file", required=True)
-
-    p = sub.add_parser("publish")
-    p.add_argument("--date", required=True)
-    p.add_argument("--window", required=True)
-    p.add_argument("--end", default="")
-    p.add_argument("--file", required=True)
-    p.add_argument("--state", required=True)
-    p.add_argument("--note", default="")
-
+    t = sub.add_parser("test")
+    t.add_argument("--seconds", default="120")
     args = ap.parse_args()
-    return {"plan": cmd_plan, "record": cmd_record,
-            "send": cmd_send, "publish": cmd_publish}[args.cmd](args) or 0
+    return {"plan": cmd_plan, "run": cmd_run, "test": cmd_test}[args.cmd](args) or 0
 
 
 if __name__ == "__main__":
