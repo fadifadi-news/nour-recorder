@@ -246,7 +246,7 @@ def assemble_window(outdir, rec_start, day, window, min_covered, proc=None, time
             break
         time.sleep(5)
     if not closed:
-        return None, "no recorded parts"
+        return None, "لا توجد مقاطع مسجّلة"
     tmp = tempfile.mkdtemp(prefix="nour-win-")
     lst = os.path.join(tmp, "list.txt")
     with open(lst, "w", encoding="utf-8") as f:
@@ -262,10 +262,10 @@ def assemble_window(outdir, rec_start, day, window, min_covered, proc=None, time
              "-metadata", "title=%s" % title, out], timeout=2400)
     shutil.rmtree(tmp, ignore_errors=True)
     if not p or p.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) < 4096:
-        return None, "encoding failed"
+        return None, "فشل الترميز"
     dur = probe_duration(out)
     if dur < MIN_SECONDS:
-        return None, "only %.0f s of audio" % dur
+        return None, "مدة قصيرة: %.0f ث" % dur
     return out, dur
 
 
@@ -378,7 +378,7 @@ def cleanup_releases(date):
 
 
 def publish_window(day, window, state, note, path=None, duration=None,
-                   late_min=0, message_id=None):
+                   late_min=0, message_id=None, started_at=""):
     entry = load_status(window)
     if entry.get("date") == day.isoformat() and entry.get("state") == "done" and state != "done":
         log("keeping the earlier successful entry for", window)
@@ -393,6 +393,7 @@ def publish_window(day, window, state, note, path=None, duration=None,
         "bytes": os.path.getsize(path) if path and os.path.exists(path) else None,
         "duration": duration,
         "late_min": late_min,
+        "started_at": started_at or (load_status(window).get("started_at") or ""),
         "message_id": message_id,
         "note": note,
         "updated": now_local().isoformat(timespec="seconds"),
@@ -509,7 +510,8 @@ def deliver_window(day, window, seg_dir, rec_start, proc=None):
     late_min = round(max(0.0, (rec_start - ws).total_seconds() / 60.0), 1)
     mid = send_file(out, caption_for(day, window, info))
     if mid:
-        publish_window(day, window, "done", "", out, info, late_min, mid)
+        publish_window(day, window, "done", "", out, info, late_min, mid,
+                       started_at=ws.strftime("%H:%M"))
     else:
         publish_window(day, window, "failed", "فشل الإرسال إلى تلغرام", out, info, late_min, None)
 
