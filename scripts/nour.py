@@ -39,7 +39,7 @@ WINDOWS = [("0715", "0750", "صحافة اليوم"),
 END = {a: b for a, b, _n in WINDOWS}
 NAME = {a: n for a, _b, n in WINDOWS}
 # كم دقيقة يجوز أن يتأخّر بدء النافذة ويبقى تسجيلها مفيداً
-LATE_MIN = {"0715": 5, "0900": 5, "0912": 5}
+LATE_MIN = {"0715": 5, "0900": 5, "0912": 25}   # المواكبة طويلة: يُقبل بدء متأخر
 DEFAULT_LATE_MIN = 8
 MIN_SECONDS = 60         # shortest window worth delivering
 OUT_DIR = "out"
