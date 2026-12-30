@@ -1,14 +1,14 @@
 name: nour-recorder
 
-# يعمل كل ٥ دقائق بين ٠٣:٠٠ و٠٩:٥٩ بتوقيت UTC، أي ما يغطّي
-# نوافذ البيروت من ٠٦:٤٥ إلى ١١:٠٥ صيفاً وشتاءً.
-# السكربت يقرأ الساعة بتوقيت بيروت، ولا يبدأ إلا داخل نافذة، ثم يبقى
-# يعمل حتى نهاية آخر نافذة (١١:٠٥) ويسلّم كل نافذة لحظة انتهائها.
-# السبب: جدولة غيت هب لا تلتزم بالخمس دقائق (تعمل أحياناً مرة كل ساعة)،
-# فالتشغيل الواحد الطويل يضمن أن أي تشغيل، ولو تأخّر، ينتج أكبر عدد من النوافذ.
+# يعمل كل عشر دقائق بين ٠٣:٠٠ و٠٨:٥٩ بتوقيت UTC، أي ما يغطّي صباح بيروت
+# (٥:٠٠–١١:٥٩ صيفاً، ٥:٠٠–١٠:٥٩ شتاءً).
+# جدولة غيت هاب غير دقيقة (تتأخّر أو تُتخطّى)، لذلك لا نعتمد على دورة واحدة:
+# كل تشغيل يقرأ الساعة بتوقيت بيروت، وإن لم يحن الوقت ينتظر داخل السكربت
+# حتى الثانية المحدّدة ثم يبدأ التسجيل، وإن كان الصباح قد انتهى يخرج فوراً
+# بلا عمل. قفل التشغيل المتزامن (concurrency) يمنع تسجيلين في الوقت نفسه.
 on:
   schedule:
-    - cron: '*/5 3-9 * * *'
+    - cron: '*/10 3-8 * * *'
   workflow_dispatch:
     inputs:
       test_seconds:
@@ -47,8 +47,8 @@ jobs:
       TZ: Asia/Beirut
       STREAM_URL: https://l3.itworkscdn.net/itwaudio/9066/stream
       STREAM_FALLBACK: http://audiostreaming.itworkscdn.com:9066/
-      TELEGRAM_CHAT_ID: '1122726714'
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_NUR_CHAT_ID: ${{ secrets.TELEGRAM_NUR_CHAT_ID || '-1005851383393' }}
+      TELEGRAM_NUR_BOT_TOKEN: ${{ secrets.TELEGRAM_NUR_BOT_TOKEN }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v5
@@ -62,8 +62,17 @@ jobs:
 
       - name: اختبار سريع
         if: needs.plan.outputs.action == 'test'
+        continue-on-error: true
         run: python3 scripts/nour.py test --seconds "${{ needs.plan.outputs.seconds }}"
 
       - name: تسجيل النوافذ وإرسالها
         if: needs.plan.outputs.action == 'record'
+        continue-on-error: true
         run: python3 scripts/nour.py run --date "${{ needs.plan.outputs.date }}"
+
+      - name: آخر سطور السجل
+        if: always()
+        continue-on-error: true
+        run: |
+          echo "النتيجة: ${{ job.status }}"
+          git status --short || true
