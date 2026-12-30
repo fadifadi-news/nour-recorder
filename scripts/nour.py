@@ -186,36 +186,87 @@ def probe_duration(path):
         return 0.0
 
 
-def window_ffmpeg(url, seconds, dest):
+CHUNK = 60               # ثواني كل ملف مقطع من التسجيل المتواصل
+
+
+def recorder_cmd(url, seconds, outdir, start_number):
     return ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
             "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1",
             "-reconnect_delay_max", "10", "-rw_timeout", "20000000",
             "-i", url, "-t", str(int(seconds)), "-vn", "-map", "0:a:0",
-            "-c:a", "copy", dest]
+            "-c:a", "copy", "-f", "segment", "-segment_time", str(CHUNK),
+            "-reset_timestamps", "1", "-segment_start_number", str(start_number),
+            os.path.join(outdir, "part_%04d.mka")]
 
 
-def launch_window(seconds, dest):
-    """Start a recording process for one window; the first stream URL that opens wins."""
+def parts_in(outdir):
+    out = []
+    for name in sorted(os.listdir(outdir)):
+        if name.startswith("part_") and name.endswith(".mka"):
+            p = os.path.join(outdir, name)
+            if os.path.getsize(p) > 1024:
+                out.append(p)
+    return out
+
+
+def start_recorder(seconds, outdir, start_number):
+    """Open one continuous connection for the whole morning (no per-window reconnect)."""
     for url in stream_urls():
-        log("$", " ".join(window_ffmpeg(url, seconds, dest)))
-        proc = subprocess.Popen(window_ffmpeg(url, seconds, dest),
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                text=True)
-        time.sleep(6)
+        log("$", " ".join(recorder_cmd(url, seconds, outdir, start_number)))
+        proc = subprocess.Popen(recorder_cmd(url, seconds, outdir, start_number),
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(8)
         if proc.poll() is None:
             return proc
-        log("  stream did not open:", (proc.stderr.read() or "")[:200])
+        log("  stream did not open")
     return None
 
 
-def encode_window(src, dest, title):
+def write_silence(outdir, index, seconds):
+    dest = os.path.join(outdir, "part_%04d.mka" % index)
+    run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
+         "-t", "%.2f" % seconds, "-c:a", "libmp3lame", "-b:a", "64k", dest], timeout=600)
+    return dest
+
+
+def assemble_window(outdir, rec_start, day, window, min_covered, proc=None, timeout_s=180):
+    """Cut the window out of the continuous recording parts."""
+    ws, we = window_bounds(day, window)
+    offset = max(0.0, (ws - rec_start).total_seconds())
+    duration = (we - rec_start).total_seconds() - offset
+    deadline = time.time() + timeout_s
+    while True:
+        parts = parts_in(outdir)
+        done = proc is None or proc.poll() is not None
+        # the last part is still being written unless the recorder has stopped
+        closed = parts if done else (parts[:-1] if len(parts) > 1 else [])
+        covered = len(closed) * CHUNK
+        if covered >= min_covered or done or time.time() >= deadline:
+            break
+        time.sleep(5)
+    if not closed:
+        return None, "no recorded parts"
+    tmp = tempfile.mkdtemp(prefix="nour-win-")
+    lst = os.path.join(tmp, "list.txt")
+    with open(lst, "w", encoding="utf-8") as f:
+        for p in closed:
+            f.write("file '%s'\n" % p)
+    out = os.path.join(OUT_DIR, "nour-%s_%s.ogg" % (day.isoformat(), window))
+    title = "إذاعة النور %s %s" % (day.isoformat(), hhmm(window))
     p = run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
-             "-i", src, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus",
-             "-b:a", "48k", "-vbr", "on", "-application", "audio",
-             "-map_metadata", "-1", "-metadata", "title=%s" % title, dest], timeout=2400)
-    if not p or p.returncode != 0 or not os.path.exists(dest) or os.path.getsize(dest) < 4096:
-        return None
-    return probe_duration(dest)
+             "-ss", "%.3f" % offset, "-f", "concat", "-safe", "0",
+             "-i", lst, "-t", "%.3f" % duration,
+             "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "48k",
+             "-vbr", "on", "-application", "audio", "-map_metadata", "-1",
+             "-metadata", "title=%s" % title, out], timeout=2400)
+    shutil.rmtree(tmp, ignore_errors=True)
+    if not p or p.returncode != 0 or not os.path.exists(out) or os.path.getsize(out) < 4096:
+        return None, "encoding failed"
+    dur = probe_duration(out)
+    if dur < MIN_SECONDS:
+        return None, "only %.0f s of audio" % dur
+    return out, dur
 
 
 # --------------------------------------------------------------------------
@@ -372,83 +423,95 @@ def cmd_run(args):
     if now >= day_end:
         log("the morning is over; nothing to record")
         return 0
-    if now < day_start:
-        wait = min((day_start - now).total_seconds(), 3600)
-        log("waiting %.0f s for the first window" % wait)
-        time.sleep(wait)
-        now = now_local()
-        if now < day_start:
-            log("still before %s; leaving this run to the next one" % hhmm(WINDOWS[0][0]))
-            return 0
 
     state = done_today(day)
     if state:
         log("already delivered today:", ", ".join(sorted(state)))
-    running = {}      # window -> (proc, path, started_at)
-    finished = set(state)
 
+    start_at = None
+    for a, _ in WINDOWS:
+        if a in state:
+            continue
+        ws, we = window_bounds(day, a)
+        if now < we and (now - ws).total_seconds() / 60.0 <= MAX_LATE_MIN:
+            start_at = max(now, ws)
+            break
+    if start_at is None:
+        for a, _ in WINDOWS:
+            if a in state:
+                continue
+            ws, _we = window_bounds(day, a)
+            if ws > now:
+                start_at = ws
+                break
+    if start_at is None:
+        log("nothing left to record")
+        return 0
+    if start_at > now:
+        wait = min((start_at - now).total_seconds(), 3600)
+        log("waiting %.0f s for %s" % (wait, start_at.strftime("%H:%M")))
+        time.sleep(wait)
+        if now_local() < start_at:
+            log("still early; leaving this to the next run")
+            return 0
+
+    rec_start = now_local()
+    seg_dir = tempfile.mkdtemp(prefix="nour-live-")
+    seconds = (day_end - rec_start).total_seconds()
+    log("recording continuously from %s for %.0f s" % (rec_start.strftime("%H:%M:%S"), seconds))
+    proc = start_recorder(seconds, seg_dir, 0)
+    if not proc:
+        log("could not open the stream")
+        return 1
+
+    finished = set(state)
     while True:
         now = now_local()
+        if proc.poll() is not None and now < day_end - dt.timedelta(seconds=30):
+            log("recorder stopped early; restarting")
+            parts = parts_in(seg_dir)
+            gap = (now - (rec_start + dt.timedelta(seconds=len(parts) * CHUNK))).total_seconds()
+            if gap > 5:
+                write_silence(seg_dir, len(parts), gap)
+                log("  filled %.0f s gap with silence" % gap)
+            proc = start_recorder((day_end - now).total_seconds(), seg_dir, len(parts_in(seg_dir)))
+            if not proc:
+                log("  restart failed")
         for a, _ in WINDOWS:
-            if a in running or a in finished:
+            if a in finished:
                 continue
-            ws, we = window_bounds(day, a)
-            late = (now - ws).total_seconds() / 60.0
-            if ws <= now < we and late <= MAX_LATE_MIN:
-                secs = (we - now).total_seconds()
-                if secs < MIN_SECONDS:
-                    continue
-                path = os.path.join(OUT_DIR, "raw_%s.mka" % a)
-                proc = launch_window(secs, path)
-                if proc:
-                    running[a] = (proc, path, now)
-                    log("window %s: recording %.0f s (%.0f min late)" % (a, secs, late))
-        for a in list(running):
-            proc, path, started = running[a]
-            _, we = window_bounds(day, a)
-            if now_local() < we:
-                continue
-            try:
-                proc.wait(timeout=180)
-            except subprocess.TimeoutExpired:
-                proc.terminate()
-                log("window %s: recording did not stop in time" % a)
-            del running[a]
-            deliver_window(day, a, path, started)
-            finished.add(a)
-
+            _ws, we = window_bounds(day, a)
+            if we <= now_local():
+                deliver_window(day, a, seg_dir, rec_start, proc)
+                finished.add(a)
         now = now_local()
-        if now >= day_end and not running:
+        if now >= day_end and proc.poll() is not None:
             break
-        time.sleep(10)
+        if now >= day_end + dt.timedelta(minutes=3):
+            proc.terminate()
+            break
+        time.sleep(15)
 
-    for a, _ in WINDOWS:
-        if a not in finished:
-            publish_window(day, a, "missed", "لم يبدأ التسجيل في وقته")
-            finished.add(a)
+    shutil.rmtree(seg_dir, ignore_errors=True)
     log("finished; delivered %d/%d%s" % (len(finished - set(state)), len(WINDOWS),
         ("; already done earlier " + ", ".join(sorted(state))) if state else ""))
     return 0
 
 
-def deliver_window(day, window, raw_path, started):
+def deliver_window(day, window, seg_dir, rec_start, proc=None):
     ws, we = window_bounds(day, window)
-    if not os.path.exists(raw_path) or os.path.getsize(raw_path) < 4096:
-        publish_window(day, window, "missed", "لا يوجد صوت مسجَّل")
+    min_covered = max(0.0, (we - rec_start).total_seconds())
+    out, info = assemble_window(seg_dir, rec_start, day, window, min_covered, proc)
+    if not out:
+        log("window %s: %s" % (window, info))
+        publish_window(day, window, "missed", "لم يُسجَّل: %s" % info)
         return
-    out = os.path.join(OUT_DIR, "nour-%s_%s.ogg" % (day.isoformat(), window))
-    title = "إذاعة النور %s %s" % (day.isoformat(), hhmm(window))
-    duration = encode_window(raw_path, out, title)
-    if not duration or duration < MIN_SECONDS:
-        publish_window(day, window, "missed", "التسجيل أقصر من دقيقة")
-        return
-    late_min = round(max(0.0, (started - ws).total_seconds() / 60.0), 1)
-    mid = send_file(out, caption_for(day, window, duration))
+    late_min = round(max(0.0, (rec_start - ws).total_seconds() / 60.0), 1)
+    mid = send_file(out, caption_for(day, window, info))
     if mid:
-        publish_window(day, window, "done", "", out, duration, late_min, mid)
+        publish_window(day, window, "done", "", out, info, late_min, mid)
     else:
-        publish_window(day, window, "failed", "فشل الإرسال إلى تلغرام",
-                       out, duration, late_min, None)
+        publish_window(day, window, "failed", "فشل الإرسال إلى تلغرام", out, info, late_min, None)
 
 
 def cmd_test(args):
