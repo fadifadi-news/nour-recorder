@@ -1,0 +1,69 @@
+name: nour-recorder
+
+# يعمل كل ٥ دقائق بين ٠٣:٠٠ و٠٩:٥٩ بتوقيت UTC، أي ما يغطّي
+# نوافذ البيروت من ٠٦:٤٥ إلى ١١:٠٥ صيفاً وشتاءً.
+# السكربت يقرأ الساعة بتوقيت بيروت، ولا يبدأ إلا داخل نافذة، ثم يبقى
+# يعمل حتى نهاية آخر نافذة (١١:٠٥) ويسلّم كل نافذة لحظة انتهائها.
+# السبب: جدولة غيت هب لا تلتزم بالخمس دقائق (تعمل أحياناً مرة كل ساعة)،
+# فالتشغيل الواحد الطويل يضمن أن أي تشغيل، ولو تأخّر، ينتج أكبر عدد من النوافذ.
+on:
+  schedule:
+    - cron: '*/5 3-9 * * *'
+  workflow_dispatch:
+    inputs:
+      test_seconds:
+        description: 'وضع الاختبار: عدد الثواني للتسجيل (0 = تشغيل عادي)'
+        required: false
+        default: '0'
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      date: ${{ steps.plan.outputs.date }}
+      seconds: ${{ steps.plan.outputs.seconds }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: plan
+        env:
+          TEST_SECONDS: ${{ github.event.inputs.test_seconds }}
+        run: python3 scripts/nour.py plan >> "$GITHUB_OUTPUT"
+      - run: echo "action=${{ steps.plan.outputs.action }} | ${{ steps.plan.outputs.reason }}"
+
+  record:
+    needs: plan
+    if: needs.plan.outputs.action == 'record' || needs.plan.outputs.action == 'test'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    concurrency:
+      group: nour-day-${{ needs.plan.outputs.date }}
+      cancel-in-progress: false
+    env:
+      TZ: Asia/Beirut
+      STREAM_URL: https://l3.itworkscdn.net/itwaudio/9066/stream
+      STREAM_FALLBACK: http://audiostreaming.itworkscdn.com:9066/
+      TELEGRAM_CHAT_ID: '1122726714'
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: ffmpeg
+        run: |
+          command -v ffmpeg >/dev/null && ffmpeg -version | head -1 || {
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg; }
+
+      - name: اختبار سريع
+        if: needs.plan.outputs.action == 'test'
+        run: python3 scripts/nour.py test --seconds "${{ needs.plan.outputs.seconds }}"
+
+      - name: تسجيل النوافذ وإرسالها
+        if: needs.plan.outputs.action == 'record'
+        run: python3 scripts/nour.py run --date "${{ needs.plan.outputs.date }}"
