@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """مسجّل إذاعة النور — Al-Nour radio recorder.
 
-يسجّل صباح كل يوم من البثّ الحيّ ويقطّع التسجيل إلى نوافذ البرنامج الخمس
-(بتوقيت بيروت): 06:45-07:35، 07:30-08:10، 08:55-09:50، 09:45-10:35، 10:30-11:05.
+يسجّل صباح كل يوم من البثّ الحيّ (يبدأ 07:15:00 بتوقيت بيروت) ويقطّع التسجيل
+إلى ثلاث نوافذ: 07:15-07:50 (صحافة اليوم)، 09:00-09:12 (النشرة الإخبارية)،
+09:12-11:00 (المواكبة السياسية والمداخلات).
 
 لماذا تسجيل متواصل بدل تشغيل لكل نافذة: جدولة غيت هب لا تلتزم بالخمس دقائق
 (شوهدت تعمل مرة كل ساعة تقريباً)، فالتشغيل الواحد الذي يبدأ في أول فرصة
@@ -32,9 +33,14 @@ import uuid
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Beirut")
-WINDOWS = [("0645", "0735"), ("0730", "0810"), ("0855", "0950"),
-           ("0945", "1035"), ("1030", "1105")]
-MAX_LATE_MIN = 18        # how late a window may start and still be recorded
+WINDOWS = [("0715", "0750", "صحافة اليوم"),
+           ("0900", "0912", "النشرة الإخبارية"),
+           ("0912", "1100", "المواكبة السياسية والمداخلات")]
+END = {a: b for a, b, _n in WINDOWS}
+NAME = {a: n for a, _b, n in WINDOWS}
+# كم دقيقة يجوز أن يتأخّر بدء النافذة ويبقى تسجيلها مفيداً
+LATE_MIN = {"0715": 5, "0900": 5, "0912": 5}
+DEFAULT_LATE_MIN = 8
 MIN_SECONDS = 60         # shortest window worth delivering
 OUT_DIR = "out"
 STATUS_DIR = "status"
@@ -59,7 +65,7 @@ def hhmm(s):
 
 
 def window_bounds(day, window):
-    for a, b in WINDOWS:
+    for a, b, _n in WINDOWS:
         if a == window:
             return (dt.datetime.combine(day, hm(a), TZ),
                     dt.datetime.combine(day, hm(b), TZ))
@@ -117,7 +123,7 @@ def save_status(window, data):
 
 def done_today(day):
     out = set()
-    for a, _ in WINDOWS:
+    for a, _b, _n in WINDOWS:
         st = load_status(a)
         if st.get("date") == day.isoformat() and st.get("state") == "done":
             out.add(a)
@@ -143,14 +149,15 @@ def cmd_plan(args):
         if now >= end:
             out = {"action": "skip", "reason": "the morning is over (%s)" % now.strftime("%H:%M")}
         elif len(done) == len(WINDOWS):
-            out = {"action": "skip", "reason": "all five windows already delivered"}
+            out = {"action": "skip", "reason": "all the windows already delivered"}
         elif now < start - dt.timedelta(minutes=45):
             out = {"action": "skip", "reason": "too early to wait (%s)" % now.strftime("%H:%M")}
         else:
             out = {"action": "record", "window": "day", "date": day.isoformat(),
                    "end": WINDOWS[-1][1], "seconds": "",
                    "file": "",
-                   "reason": "%d/5 windows delivered; recording until %s" % (len(done), hhmm(WINDOWS[-1][1]))}
+                   "reason": "%d/%d windows delivered; recording until %s"
+                   % (len(done), len(WINDOWS), hhmm(WINDOWS[-1][1]))}
     for k in ("action", "window", "date", "end", "seconds", "file", "reason"):
         print("%s=%s" % (k, out.get(k, "")))
     log("plan:", out.get("action"), "-", out.get("reason"))
@@ -257,7 +264,7 @@ def assemble_window(outdir, rec_start, day, window, min_covered, proc=None, time
     p = run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
              "-ss", "%.3f" % offset, "-f", "concat", "-safe", "0",
              "-i", lst, "-t", "%.3f" % duration,
-             "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "48k",
+             "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "32k",
              "-vbr", "on", "-application", "audio", "-map_metadata", "-1",
              "-metadata", "title=%s" % title, out], timeout=2400)
     shutil.rmtree(tmp, ignore_errors=True)
@@ -294,10 +301,10 @@ def tg_upload(token, method, fields, filefield, filepath):
 
 
 def send_file(path, caption):
-    token = (os.environ.get("TELEGRAM_BOT_TOKEN") or "").strip()
-    chat = (os.environ.get("TELEGRAM_CHAT_ID") or "").strip()
+    token = (os.environ.get("TELEGRAM_NUR_BOT_TOKEN") or "").strip()
+    chat = (os.environ.get("TELEGRAM_NUR_CHAT_ID") or "").strip()
     if not token or not chat:
-        log("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID are missing")
+        log("TELEGRAM_NUR_BOT_TOKEN / TELEGRAM_NUR_CHAT_ID are missing")
         return None
     if not os.path.exists(path):
         log("missing file:", path)
@@ -387,7 +394,7 @@ def publish_window(day, window, state, note, path=None, duration=None,
         "date": day.isoformat(),
         "window": window,
         "start": hhmm(window),
-        "end": hhmm(dict(WINDOWS).get(window, "")),
+        "end": hhmm(END.get(window, "")),
         "state": state,
         "file": os.path.basename(path) if path else "",
         "bytes": os.path.getsize(path) if path and os.path.exists(path) else None,
@@ -406,11 +413,17 @@ def publish_window(day, window, state, note, path=None, duration=None,
     log("status:", json.dumps(data, ensure_ascii=False))
 
 
+AR_MONTHS = ["كانون الثاني", "شباط", "آذار", "نيسان", "أيار", "حزيران",
+             "تموز", "آب", "أيلول", "تشرين الأول", "تشرين الثاني", "كانون الأول"]
+
+
+def arabic_date(day):
+    return "%d %s %d" % (day.day, AR_MONTHS[day.month - 1], day.year)
+
+
 def caption_for(day, window, duration):
-    end = dict(WINDOWS).get(window, "")
-    return ("إذاعة النور — %s — النافذة %s–%s\n%d د %02d ث"
-            % (day.isoformat(), hhmm(window), hhmm(end),
-               *divmod(int(duration or 0), 60)))
+    """سطر واحد فقط: التاريخ واسم المقطع."""
+    return "%s — %s" % (arabic_date(day), NAME.get(window, window))
 
 
 # --------------------------------------------------------------------------
@@ -430,15 +443,15 @@ def cmd_run(args):
         log("already delivered today:", ", ".join(sorted(state)))
 
     start_at = None
-    for a, _ in WINDOWS:
+    for a, _b, _n in WINDOWS:
         if a in state:
             continue
         ws, we = window_bounds(day, a)
-        if now < we and (now - ws).total_seconds() / 60.0 <= MAX_LATE_MIN:
+        if now < we and (now - ws).total_seconds() / 60.0 <= LATE_MIN.get(a, DEFAULT_LATE_MIN):
             start_at = max(now, ws)
             break
     if start_at is None:
-        for a, _ in WINDOWS:
+        for a, _b, _n in WINDOWS:
             if a in state:
                 continue
             ws, _we = window_bounds(day, a)
@@ -449,12 +462,9 @@ def cmd_run(args):
         log("nothing left to record")
         return 0
     if start_at > now:
-        wait = min((start_at - now).total_seconds(), 3600)
-        log("waiting %.0f s for %s" % (wait, start_at.strftime("%H:%M")))
-        time.sleep(wait)
-        if now_local() < start_at:
-            log("still early; leaving this to the next run")
-            return 0
+        log("waiting until %s" % start_at.strftime("%H:%M:%S"))
+        while now_local() < start_at:
+            time.sleep(min(30.0, max(0.5, (start_at - now_local()).total_seconds())))
 
     rec_start = now_local()
     seg_dir = tempfile.mkdtemp(prefix="nour-live-")
@@ -478,7 +488,7 @@ def cmd_run(args):
             proc = start_recorder((day_end - now).total_seconds(), seg_dir, len(parts_in(seg_dir)))
             if not proc:
                 log("  restart failed")
-        for a, _ in WINDOWS:
+        for a, _b, _n in WINDOWS:
             if a in finished:
                 continue
             _ws, we = window_bounds(day, a)
@@ -528,7 +538,7 @@ def cmd_test(args):
     out = os.path.join(OUT_DIR, "nour-test-%s.ogg" % now.strftime("%Y-%m-%d_%H%M"))
     p = run(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", "-y",
              "-i", seg, "-vn", "-ac", "1", "-ar", "48000", "-c:a", "libopus",
-             "-b:a", "48k", "-vbr", "on", "-application", "audio",
+             "-b:a", "32k", "-vbr", "on", "-application", "audio",
              "-map_metadata", "-1", "-metadata", "title=اختبار إذاعة النور", out],
             timeout=1800)
     shutil.rmtree(seg_dir, ignore_errors=True)
@@ -537,7 +547,7 @@ def cmd_test(args):
         return 1
     duration = probe_duration(out)
     log("recorded %s — %.2f MB — %s s" % (out, os.path.getsize(out) / 1e6, duration))
-    mid = send_file(out, "اختبار — مسجّل إذاعة النور (%.0f ثانية). الملف يعمل؟" % duration)
+    mid = send_file(out, "%s — اختبار مسجّل إذاعة النور (%.0f ثانية)" % (arabic_date(now.date()), duration))
     if mid:
         publish_window(now.date(), "test", "done", "", out, duration, 0, mid)
         return 0
