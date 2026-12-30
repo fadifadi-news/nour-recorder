@@ -1,15 +1,15 @@
 {
-  "date": "2026-12-29",
+  "date": "2026-12-30",
   "window": "test",
   "start": "test",
   "end": "",
   "state": "done",
-  "file": "nour-test-2026-12-29_1414.ogg",
-  "bytes": 735470,
+  "file": "nour-test-2026-12-30_2322.ogg",
+  "bytes": 499995,
   "duration": 120.0,
-  "started_at": "14:14:45",
   "late_min": 0,
+  "started_at": "14:14:45",
   "message_id": 2,
   "note": "",
-  "updated": "2026-12-29T14:16:33+02:00"
+  "updated": "2026-12-30T23:24:16+02:00"
 }
