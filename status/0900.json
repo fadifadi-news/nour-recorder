@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-31",
+  "window": "0900",
+  "start": "09:00",
+  "end": "09:12",
+  "state": "done",
+  "file": "nour-2026-12-31_0900.ogg",
+  "bytes": 3004672,
+  "duration": 720.0,
+  "late_min": 0.0,
+  "started_at": "09:00",
+  "message_id": 4,
+  "note": "",
+  "updated": "2026-12-31T09:12:21+02:00"
+}
